@@ -18,8 +18,10 @@ VIN, CPS, SEED = "WBYTEST000TEST123", b"TEST123", bytes(range(1, 9))
 def fixture_snapshot():
     key = synthetic_private_key()
     groups = tuple((a, bytes((a + i) % 256 for i in range(n))) for a, n in GROUP_LENGTHS[:-1])
+    hmi = groups[0][1]
     exbox = groups[1][1]
-    groups = groups[:1] + ((0x3001, exbox[:58] + b"\xff" + exbox[59:]),) + groups[2:]
+    groups = ((0x3000, hmi[:102] + b"\x06" + hmi[103:]),
+              (0x3001, exbox[:57] + b"\x01\xff" + exbox[59:])) + groups[2:]
     return CodingSnapshot(groups + ((0x3007, sign_coding1(b"".join(raw for _, raw in groups), key)),), "synthetic_fixture"), key
 
 def group_changed(snapshot, index, raw):

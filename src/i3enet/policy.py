@@ -17,6 +17,8 @@ BDC_SVK_FRAME = bytes.fromhex("000000050001f44022f101")
 VSG_SVK_FRAME = bytes.fromhex("000000050001f42d22f101")
 VSG_CONFIG_FRAME = bytes.fromhex("000000050001f42d223000")
 EXBOX_REQUEST_FRAME = bytes.fromhex("000000050001f463223001")
+HMI_REQUEST_FRAME = bytes.fromhex("000000050001f463223000")
+AUDIO_REQUEST_FRAME = bytes.fromhex("000000050001f463223002")
 BDC_PFFES_FRAME = bytes.fromhex("000000050001f440223221")
 
 
@@ -30,6 +32,8 @@ class Phase(Enum):
     LIVE_VSG_CONFIG = "live-vsg-config"
     LIVE_VSG_METADATA = 'live-vsg-metadata'
     LIVE_HEAD_UNIT_EXBOX = "live-head-unit-exbox"
+    LIVE_HEAD_UNIT_HMI = "live-head-unit-hmi"
+    LIVE_HEAD_UNIT_AUDIO = "live-head-unit-audio"
     LIVE_BDC_PFFES = "live-bdc-pffes"
     LIVE_BDC_METADATA = "live-bdc-metadata"
 
@@ -122,6 +126,28 @@ class LiveHeadUnitEXBOXPolicy:
     def validate(self, payload: bytes, destination: tuple[str, int], *, sent_count: int = 0) -> None:
         _validate_fixed_tcp_read(self.network, self.phase, payload, destination, sent_count,
                                  required_phase=Phase.LIVE_HEAD_UNIT_EXBOX, frame=EXBOX_REQUEST_FRAME)
+
+
+@dataclass(frozen=True, slots=True)
+class LiveHeadUnitHMIPolicy:
+    """One fixed HMI group read; no other identifier, retry or write."""
+    network: GatewayNetwork
+    phase: Phase = Phase.DENY
+
+    def validate(self, payload, destination, *, sent_count=0):
+        _validate_fixed_tcp_read(self.network, self.phase, payload, destination, sent_count,
+                                 required_phase=Phase.LIVE_HEAD_UNIT_HMI, frame=HMI_REQUEST_FRAME)
+
+
+@dataclass(frozen=True, slots=True)
+class LiveHeadUnitAudioPolicy:
+    """One fixed AUDIO_TUNER_TRAFFIC read; no other identifier, retry or write."""
+    network: GatewayNetwork
+    phase: Phase = Phase.DENY
+
+    def validate(self, payload, destination, *, sent_count=0):
+        _validate_fixed_tcp_read(self.network, self.phase, payload, destination, sent_count,
+                                 required_phase=Phase.LIVE_HEAD_UNIT_AUDIO, frame=AUDIO_REQUEST_FRAME)
 
 
 @dataclass(frozen=True, slots=True)

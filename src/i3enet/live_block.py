@@ -1,4 +1,4 @@
-"""Fixed HU EXBOX / BDC PfFesMaster reads and their private result.
+"""Fixed HU coding-group / BDC PfFesMaster reads and their private result.
 
 Requires original VIN and exact software proofs. The bounded exchange in
 live_identity uses this reader's exact frame, final policy and full short ACK.
@@ -13,12 +13,14 @@ from .evidence import GatewayVINReadEvidence
 from .svk import HeadUnitSVKEvidence, BDCSVKEvidence, VSGSVKEvidence
 from .profiles import BDC_SOFTWARE, VSG_SOFTWARE
 from .network import GatewayNetwork, identity_preflight
-from .policy import (LiveHeadUnitEXBOXPolicy, LiveBDCPfFesPolicy, LiveVSGConfigPolicy,
+from .policy import (LiveHeadUnitEXBOXPolicy, LiveHeadUnitHMIPolicy, LiveHeadUnitAudioPolicy, LiveBDCPfFesPolicy, LiveVSGConfigPolicy,
     LiveBDCMetadataPolicy, LiveVSGMetadataPolicy, BDC_METADATA, VSG_METADATA)
 from .live_identity import ReceivedTCPChunk, _read_once, _tcp_read_report, _verified_vin_matches
 
 
 EXBOX_REQUEST = bytes.fromhex("000000050001f463223001")
+HMI_REQUEST = bytes.fromhex("000000050001f463223000")
+AUDIO_REQUEST = bytes.fromhex("000000050001f463223002")
 BDC_PFFES_REQUEST = bytes.fromhex("000000050001f440223221")
 VSG_CONFIG_REQUEST = bytes.fromhex("000000050001f42d223000")
 METADATA = BDC_METADATA | VSG_METADATA
@@ -64,9 +66,9 @@ class ModuleBlockResult:
             "coding_backup_status": "single_group_only_not_full_backup",
             "identifier": f"0x{self.identifier:04X}",
             "identifier_name": next((n for did, _, n in METADATA.values() if did == self.identifier),
-                                    "VSG Configuration" if self.diagnostic_address == 0x2D else "PfFesMaster" if self.diagnostic_address == 0x40 else "EXBOX"),
+                                    "VSG Configuration" if self.diagnostic_address == 0x2D else "PfFesMaster" if self.diagnostic_address == 0x40 else "HMI" if self.identifier == 0x3000 else "AUDIO_TUNER_TRAFFIC" if self.identifier == 0x3002 else "EXBOX"),
             "identifier_evidence_status": "SOURCE_CONFIRMED",
-            "identifier_evidence_origin": "authenticated_exact_cafd_and_named_patch_comparison" if self.diagnostic_address in (0x40,0x2D) else "inspected_local_app_bytecode",
+            "identifier_evidence_origin": "authenticated_exact_cafd_and_named_patch_comparison" if self.diagnostic_address in (0x40,0x2D) or self.identifier in (0x3000, 0x3002) else "inspected_local_app_bytecode",
             "vehicle_support_status": "UNVERIFIED",
             "warnings": [
                 "raw coding value requires separate definition and version review",
@@ -130,6 +132,22 @@ def read_exbox_once(network: GatewayNetwork, evidence: GatewayVINReadEvidence, s
             or type(svk) is not HeadUnitSVKEvidence):
         raise TypeError("EXBOX read requires exact frozen network, VIN and SVK evidence types")
     return _read_once("exbox", network, evidence, svk)
+
+
+def read_hmi_once(network: GatewayNetwork, evidence: GatewayVINReadEvidence, svk: HeadUnitSVKEvidence) -> ModuleBlockResult:
+    """One fixed 152-byte HMI read under the exact head-unit software proof."""
+    if (type(network) is not GatewayNetwork or type(evidence) is not GatewayVINReadEvidence
+            or type(svk) is not HeadUnitSVKEvidence):
+        raise TypeError("HMI read requires exact frozen network, VIN and SVK evidence types")
+    return _read_once("hmi", network, evidence, svk)
+
+
+def read_audio_once(network: GatewayNetwork, evidence: GatewayVINReadEvidence, svk: HeadUnitSVKEvidence) -> ModuleBlockResult:
+    """One fixed 150-byte AUDIO_TUNER_TRAFFIC read under exact software proof."""
+    if (type(network) is not GatewayNetwork or type(evidence) is not GatewayVINReadEvidence
+            or type(svk) is not HeadUnitSVKEvidence):
+        raise TypeError("audio read requires exact frozen network, VIN and SVK evidence types")
+    return _read_once("audio", network, evidence, svk)
 
 
 def read_bdc_pffes_once(network: GatewayNetwork, evidence: GatewayVINReadEvidence, svk: BDCSVKEvidence) -> ModuleBlockResult:

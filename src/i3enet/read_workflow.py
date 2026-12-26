@@ -10,7 +10,7 @@ from .evidence import EvidenceError, load_gateway_identity_evidence, load_gatewa
 from .network import NetworkPreflightError, doctor
 from .svk import load_head_unit_svk_evidence, load_bdc_svk_evidence, load_vsg_svk_evidence
 from .coding_preparation import CodingPreparationError
-from .block_evidence import load_exbox_value, load_bdc_pffes_value, load_vsg_config_value
+from .block_evidence import load_exbox_value, load_hmi_value, load_audio_value, load_bdc_pffes_value, load_vsg_config_value
 from .profiles import resolve_parameter, BDC_SOFTWARE, VSG_SOFTWARE
 
 _COUNTERS = ("vehicle_packets_attempted", "vehicle_packets_sent", "tcp_connections_attempted",
@@ -119,6 +119,10 @@ def read(command: str, source: str, *, live: bool = False, ecu: str | None = Non
                 'BDC': (reads.read_bdc_svk,load_bdc_svk_evidence,reads.read_bdc_pffes,load_bdc_pffes_value,BDC_SOFTWARE),
                 'VSG01': (reads.read_vsg_svk,load_vsg_svk_evidence,reads.read_vsg_config,load_vsg_config_value,VSG_SOFTWARE),
             }[ecu]
+            if ecu == 'HU':
+                block_reader, block_loader = {0x3000: (reads.read_hmi, load_hmi_value),
+                    0x3001: (reads.read_exbox, load_exbox_value),
+                    0x3002: (reads.read_audio, load_audio_value)}[field.group]
             svk_report = execute(steps[2], svk_reader, "identity_value_observed")
             args = _retained(args, svk_report, "svk")
             svk = svk_loader(args.svk_directory,

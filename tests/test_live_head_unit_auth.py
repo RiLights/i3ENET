@@ -162,6 +162,47 @@ class LiveHeadUnitAuthTests(OfflineCase):
                 self.assert_no_forward(result,index+1);self.assertEqual(len(result.completed_stage_names),index)
         self.reset_exchange();self.assertEqual(self.capture().application_frames_attempted,0)
 
+    def test_hu_seed_default_session_immutable_reopen_and_failures(self):
+        from i3enet.coding_command import _auth_capture
+        from i3enet.auth_evidence import load_auth_session_evidence,load_auth_seed_evidence
+        from pathlib import Path
+        from support import frame
+        root=self.temporary()
+        with patch('pathlib.Path.cwd',return_value=root):
+            self.queue_prefix(seed=bytes(range(1,9)))
+            report=_auth_capture(live.observe_extended_session_once,self.network,self.identity,self.svk)
+            artifact=report['raw_artifacts'];probe=load_auth_session_evidence(Path(artifact['directory']),artifact['manifest_sha256'],
+                identity=self.identity,svk=self.svk,session_layout='opaque_parameters')
+            self.reset_exchange();self.queue_prefix(seed=bytes(range(1,9)))
+            for request,response in ((b'\x10\x01',b'\x50\x01'),(b'\x22\xf1\x86',b'\x62\xf1\x86\x01\x81')):
+                self.queue(frame(b'\xf4\x63'+request[:5],2)+frame(b'\x63\xf4'+response))
+            report=_auth_capture(live.capture_hu_seed_once,self.network,self.identity,self.svk,probe)
+            self.fields(report,outcome='authentication_seed_default_session_observed',vehicle_bytes_confirmed_sent=55,default_session_observed=True)
+            artifact=report['raw_artifacts'];seed=load_auth_seed_evidence(Path(artifact['directory']),artifact['manifest_sha256'],
+                identity=self.identity,svk=self.svk,session_evidence=probe,mode='capture_hu_seed_and_default')
+            self.assertEqual((seed.module,seed.seed_byte_length),('HU',8));self.private(root/'private')
+            with self.assertRaises(ValueError):load_auth_seed_evidence(Path(artifact['directory']),artifact['manifest_sha256'],
+                identity=self.identity,svk=self.svk,session_evidence=probe,mode='capture_bdc_seed_and_default')
+        requests=tuple(live.auth_request('capture_hu_seed_and_default','HU',i) for i in range(5))
+        positives=(b'\x50\x03',b'\x50\x41',b'\x67\x01'+bytes(range(1,9)),b'\x50\x01',b'\x62\xf1\x86\x01\x81')
+        for index in range(5):
+            for fault in ('negative','short_ack','wrong_target'):
+                self.reset_exchange()
+                for stage in range(index+1):
+                    ack=frame(requests[stage][6:13],2);response=frame(b'\x63\xf4'+positives[stage])
+                    if stage==index:
+                        if fault=='negative':response=frame(bytes((0x63,0xF4,0x7F,requests[stage][8],0x31)))
+                        elif fault=='short_ack':ack=frame(requests[stage][6:7+min(len(requests[stage])-8,5)],2)
+                        else:response=frame(b'\x40\xf4'+positives[stage])
+                    self.queue(ack+response)
+                result=live.capture_hu_seed_once(self.network,self.identity,self.svk,live.AuthProfile('opaque_parameters'))
+                self.assert_no_forward(result,index+1);self.assertEqual(len(result.completed_stage_names),index)
+        self.reset_exchange();self.queue_prefix(seed=bytes(range(1,9)))
+        self.queue(frame(b'\xf4\x63\x10\x01',2)+frame(b'\x63\xf4\x50\x01'))
+        self.queue(frame(b'\xf4\x63\x22\xf1\x86',2)+frame(b'\x63\xf4\x62\xf1\x86\x01\x80'))
+        result=live.capture_hu_seed_once(self.network,self.identity,self.svk,live.AuthProfile('opaque_parameters'))
+        self.assertFalse(result.public_report()['exchange_complete'])
+
     def test_current_proof_profile_policy_clock_and_binding_gates(self):
         for svk in (replace(self.svk,cafd_version="003.015.006"),replace(self.svk,identity_manifest_sha256="0"*64)):
             self.assertEqual(live.observe_extended_session_once(self.network,self.identity,svk).outcome,"evidence_mismatch")

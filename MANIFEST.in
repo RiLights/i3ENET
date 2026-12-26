@@ -1,9 +1,18 @@
-include LICENSE NOTICE README.md CONTRIBUTING.md i3enet
-recursive-include docs *.md
-recursive-include tests *.py *.json
-recursive-include src/i3enet/data *.json *.pem
+include LICENSE NOTICE README.md i3enet
+include docs/protocol.md docs/display-comparison.jpg docs/display-annotated.jpg
+include tests/*.py tests/fixtures/scapy-reference.json
+
+# Discard implicit package data before adding only the reviewed profiles.
+prune src/i3enet/data
+include src/i3enet/data/__init__.py
+include src/i3enet/data/BDC.json src/i3enet/data/BDC-AS.pem src/i3enet/data/BDC-NCDS.pem
+include src/i3enet/data/HU.json src/i3enet/data/HU-AS.pem src/i3enet/data/HU-NCDS.pem
+include src/i3enet/data/VSG01.json src/i3enet/data/VSG01-AS.pem src/i3enet/data/VSG01-NCDS.pem
+
 prune private
 prune artifacts
+prune **/private
+prune **/artifacts
 prune build
 prune dist
 global-exclude *.py[cod] .DS_Store

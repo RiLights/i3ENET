@@ -78,7 +78,7 @@ class Connector:
     def __init__(self, inputs, clock):
         self.inputs = inputs; self.clock = clock; self.connections = []; self.frames = []
         self.groups = dict(inputs.original.groups); self.cps = inputs.original_cps; self.queue = []; self.receive_delays = []
-        self.failure_at = None; self.failure_kind = None; self.close_fail_at = None
+        self.failure_at = None; self.failure_kind = None; self.failure_nrc = 0x31; self.close_fail_at = None
         self.open_failure_at = None; self.binding_failure_at = None; self.delay_at = None
         self.svk = bytes.fromhex({'HU':'000000020000000500000ded030f290600001aba821a01',
             'BDC':'0000000200000005000017be550a0c0600002418550a3c',
@@ -127,7 +127,7 @@ class Connection:
         response = wire(bytes((target, 0xF4)) + positive)
         if o.failure_at == index:
             kind = o.failure_kind
-            if kind == "negative": response = wire(bytes((target, 0xF4, 0x7F, pdu[0], 0x31)))
+            if kind == "negative": response = wire(bytes((target, 0xF4, 0x7F, pdu[0], o.failure_nrc)))
             elif kind == "ack": ack = ack[:-1] + bytes((ack[-1] ^ 1,))
             elif kind == "short_ack": ack = wire(bytes((0xF4, target)) + pdu[:4], 2)
             elif kind == "long_ack": ack = wire(bytes((0xF4, target)) + pdu, 2)
@@ -296,6 +296,9 @@ class CodingTransportTests(unittest.TestCase):
                 self.assert_stopped(result, connector, stage,
                                     outcome="negative_response" if kind == "negative" else None)
                 self.assertEqual(result.application_attempts, stage + 1)
+                if kind == "negative":
+                    self.assertEqual((result.public_report()["failed_stage_name"], result.public_report()["nrc"]),
+                                     (t.STAGES[stage], "0x31"))
         result, connector, _, _ = self.run_case(failure=(14, "pending_overall"))
         self.assert_stopped(result, connector, 14, outcome="timeout")
 

@@ -1,4 +1,4 @@
-"""Independent retained HU EXBOX / BDC PfFesMaster stream validation."""
+"""Independent retained HU coding-group / BDC PfFesMaster stream validation."""
 from __future__ import annotations
 
 import hashlib
@@ -34,6 +34,14 @@ def _json(raw: str | bytes) -> dict:
 
 def load_exbox_value(report: dict, *, root: Path, network: tuple, proofs: tuple) -> bytes:
     return _load_block_value(report, root=root, network=network, proofs=proofs, module='HU')
+
+
+def load_hmi_value(report: dict, *, root: Path, network: tuple, proofs: tuple) -> bytes:
+    return _load_block_value(report, root=root, network=network, proofs=proofs, module="HU", kind="hmi")
+
+
+def load_audio_value(report: dict, *, root: Path, network: tuple, proofs: tuple) -> bytes:
+    return _load_block_value(report, root=root, network=network, proofs=proofs, module="HU", kind="audio")
 
 
 def load_bdc_pffes_value(report: dict, *, root: Path, network: tuple, proofs: tuple) -> bytes:
@@ -87,6 +95,12 @@ def _load_block_value(report: dict, *, root: Path, network: tuple, proofs: tuple
         'BDC': (0x40,0x3221,17,'bdc_pffes','bdc-pffes',load_bdc_svk_evidence),
         'VSG01': (0x2D,0x3000,8,'vsg_config','vsg-config',load_vsg_svk_evidence),
     }[module]
+    if module == "HU" and kind in ("hmi", "audio"):
+        did, length, block_kind, category = {
+            "hmi": (0x3000, 152, "hmi", "head-unit-hmi"),
+            "audio": (0x3002, 150, "audio", "head-unit-audio"),
+        }[kind]
+        kind = None
     request_bytes = bytes.fromhex('000000050001f4') + bytes((target,0x22)) + did.to_bytes(2,'big')
     if kind is not None:
         metadata = BDC_METADATA if module == 'BDC' else VSG_METADATA if module == 'VSG01' else {}
@@ -130,6 +144,9 @@ def _load_block_value(report: dict, *, root: Path, network: tuple, proofs: tuple
         root / proofs[1][1], manifest_sha256=proofs[1][2], discovery=discovery)
     svk = loader(
         root / proofs[2][1], manifest_sha256=proofs[2][2], discovery=discovery, identity=identity)
+    if module == 'HU':
+        _require((svk.cafd_identifier, svk.cafd_version, svk.btld_identifier, svk.btld_version) ==
+                 ('00000DED', '003.015.041', '00001ABA', '130.026.001'))
     if module != 'HU':
         _require(type(svk) is (BDCSVKEvidence if module == 'BDC' else VSGSVKEvidence))
         _require((svk.cafd_identifier, svk.cafd_version, svk.btld_identifier, svk.btld_version) == (BDC_SOFTWARE if module == 'BDC' else VSG_SOFTWARE))

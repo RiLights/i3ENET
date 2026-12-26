@@ -4,6 +4,7 @@ from contextlib import redirect_stdout, redirect_stderr
 from dataclasses import replace
 import io
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from i3enet import coding_command as c, coding_transaction as s, coding_transport as t
@@ -25,6 +26,18 @@ VIN = 'WBYTEST000TEST123'
 
 
 class CodingCommandTests(OfflineCase):
+    def test_hu_plans_flag_unverified_writes(self):
+        for path, unverified in (('EXBOX/DISPLAY_VARIANTE', False),
+                                 ('HMI/DISPLAY_SIZE_RESOLUTION', True),
+                                 ('AUDIO_TUNER_TRAFFIC/SOUND_SIGNAL_SET', True)):
+            args = ['--ecu', 'HU', '--parm', path, '--value', '02', '--ip', '169.254.99.88']
+            with self.subTest(path=path), mocked(), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(args + ['--json']), 0)
+                self.assertIs(json.loads(out.getvalue())['vehicle_write_unverified'], unverified)
+                with redirect_stdout(io.StringIO()) as text:
+                    self.assertEqual(main(args), 0)
+                self.assertEqual('remain unverified' in text.getvalue(), unverified)
+
     def test_canonical_selection_and_unsupported_paths_stop_without_io(self):
         canonical = ['--ecu','HU','--parm','EXBOX/LEGAL_DISCLAIMER_TIME','--value','00','--ip','169.254.99.88']
         forbidden = ('socket.socket','subprocess.run','subprocess.Popen','i3enet.coding_command.read_workflow.read',
@@ -73,19 +86,21 @@ class CodingCommandTests(OfflineCase):
             ReceivedTCPChunk(frame(b'\xf4\x63\x22'+a.to_bytes(2,'big'),2)+
                 frame(b'\x63\xf4\x62'+a.to_bytes(2,'big')+raw),(i+1)/10)
             for i,(a,raw) in enumerate(current.groups)))
-        for case in ('named','cancel','eof','already','expected','probe','seed','seed_width','changed','partial','unknown'):
+        for case in ('named','wide','resolution','chime','cancel','eof','already','expected','probe','seed',
+                     'seed_denied','seed_width','probe_error','changed','partial','session_denied','journal_failure','unknown'):
             with self.subTest(case=case):
                 root=self.temporary()
                 with patch.object(rw,'VIN',VIN): source,values=rw.ReadWorkflowTests().fixtures(root)
                 network=proofs(12,source=source,vin=VIN)[0]
                 auth=AuthFixture(); probe=auth.success()[0]
-                seed=auth.success('capture_auth_seed',seed=bytes(range(1,9)))[0]
+                seed=auth.success('capture_hu_seed_and_default',seed=bytes(range(1,9)))[0]
                 extra=(('i3enet.coding_command.identity_preflight',network),('i3enet.coding_transaction.identity_preflight',network),
                     ('i3enet.live_coding_snapshot.read_current_coding_snapshot',result),
                     ('i3enet.coding_command.observe_extended_session_once',probe),
-                    ('i3enet.coding_command.capture_auth_seed_once',seed))
+                    ('i3enet.coding_command.capture_hu_seed_once',seed))
                 with mocked(values+extra,cwd=root,forbidden=('socket.socket','socket.getaddrinfo','subprocess.run','subprocess.Popen')) as (stack,mocks):
-                    out=stack.enter_context(redirect_stdout(io.StringIO())); stack.enter_context(redirect_stderr(io.StringIO()))
+                    out=stack.enter_context(redirect_stdout(io.StringIO()))
+                    prompt=stack.enter_context(redirect_stderr(io.StringIO()))
                     stack.enter_context(patch.object(c.sys.stdin,'isatty',return_value=True))
                     answer=stack.enter_context(patch('builtins.input',return_value='no' if case=='cancel' else 'CODE HEADUNIT'))
                     if case=='eof': answer.side_effect=EOFError()
@@ -104,40 +119,85 @@ class CodingCommandTests(OfflineCase):
                     def execute(inputs,selection,ncds,as_provider,journal):
                         clock=Clock(); connector=Connector(inputs,clock); connector.svk=synthetic_value()
                         if case=='partial': connector.failure_at,connector.failure_kind=14,'partial'
+                        if case=='session_denied': connector.failure_at,connector.failure_kind,connector.failure_nrc=10,'negative',0x22
                         if case=='changed': connector.groups[0x3004]=b'!'+connector.groups[0x3004][1:]
                         outcome=t.execute_coding_transaction(inputs,selection,ncds,as_provider,journal,
                             connector=connector,clock=clock.now,wait=clock.wait)
                         engines.append((outcome,connector,as_provider.public_key)); return outcome
                     engine=stack.enter_context(patch.object(s,'execute_coding_transaction',side_effect=execute))
                     if case=='unknown': stack.enter_context(patch.object(c,'run_coding_transaction',side_effect=RuntimeError('PRIVATE_ERROR')))
-                    if case=='probe': mocks[extra[3][0]].return_value=replace(probe,outcome='negative_response',reason='synthetic_stop')
+                    if case=='journal_failure':
+                        stack.enter_context(patch.object(CodingJournal, 'finish', side_effect=OSError('PRIVATE_ERROR')))
+                    if case=='probe_error':
+                        mocks[extra[3][0]].side_effect=OSError('PRIVATE_ERROR')
+                    if case in ('probe', 'seed_denied'):
+                        captured, index = (probe, 3) if case == 'probe' else (seed, 4)
+                        negative = frame(bytes((0x63, 0xF4, 0x7F, captured.request_bytes[-1][8], 0x22)))
+                        chunks = (*captured.recv_chunks[:-1], replace(captured.recv_chunks[-1], data=negative))
+                        mocks[extra[index][0]].return_value = replace(captured, outcome='negative_response',
+                            reason='correlated_negative_response', nrc=0x22, recv_chunks=chunks,
+                            completed_stage_names=captured.completed_stage_names[:-1])
                     if case=='seed': mocks[extra[4][0]].return_value=replace(seed,tcp_close_uncertain=True)
-                    if case=='seed_width': mocks[extra[4][0]].return_value=auth.success('capture_auth_seed',seed=bytes(range(1,17)))[0]
+                    if case=='seed_width': mocks[extra[4][0]].return_value=auth.success('capture_hu_seed_and_default',seed=bytes(range(1,17)))[0]
                     options=['--ecu','HU','--parm','EXBOX/LEGAL_DISCLAIMER_TIME','--value','00' if case=='already' else '0A']
+                    if case in ('wide','resolution','chime'):
+                        options[3]={'wide':'EXBOX/DISPLAY_VARIANTE', 'resolution':'HMI/DISPLAY_SIZE_RESOLUTION',
+                                    'chime':'AUDIO_TUNER_TRAFFIC/SOUND_SIGNAL_SET'}[case]
+                        options[5]='02'
+                        source,display_values=rw.ReadWorkflowTests().fixtures(root,hmi=case=='resolution',audio=case=='chime',field_byte=0x1c if case=='chime' else 0x06)
+                        for path,value in display_values:
+                            if path.endswith(('read_hmi_once','read_audio_once')):
+                                stack.enter_context(patch(path,return_value=value))
                     if case=='expected': options+=['--expect','FF']
                     status=main(['--ip',source,*options,'--live','--json'])
                     report=json.loads(out.getvalue())
-                    self.assertEqual(status,0 if case in ('named','already') else 1,
+                    self.assertEqual(status,0 if case in ('named','wide','resolution','chime','already') else 1,
                                      (report['outcome'],report.get('reason'),report.get('failed_step')))
                     self.redacted(report,VIN,current.signature.hex(),'PRIVATE_ERROR',bytes(range(1,9)).hex())
-                    if case in ('named','changed','partial'):
+                    if case in ('wide','resolution','chime'):
+                        unverified = case in ('resolution', 'chime')
+                        self.assertIs(report['vehicle_write_unverified'], unverified)
+                        self.assertEqual('remain unverified' in prompt.getvalue(), unverified)
+                        self.assertEqual('Coding tested on a 2017' in prompt.getvalue(), not unverified)
+                        if unverified:
+                            self.assertLess(prompt.getvalue().index('remain unverified'), prompt.getvalue().index('Type CODE'))
+                    if case in ('named','wide','resolution','chime','changed','partial','session_denied','journal_failure'):
                         load_as.assert_called_once(); load_ncds.assert_called_once(); engine.assert_called_once()
                         outcome,connector,public=engines[0]; self.assertTrue(all(conn.closed for conn in connector.connections))
-                        self.assertEqual(report['transaction_complete'],case in ('named',))
-                        self.assertEqual(report['coding_write_performed'],case!='changed')
+                        self.assertEqual(report['transaction_complete'],case in ('named','wide','resolution','chime'))
+                        self.assertEqual(report['coding_write_performed'],case not in ('changed','session_denied'))
                         self.assertEqual(report['transmission_uncertain'],case=='partial')
+                        if case=='journal_failure':
+                            self.fields(report, outcome='integration_failed', reason='journal_finalization_failed',
+                                        transaction_complete=False, readback_verified=True, coding_write_performed=True)
+                            with redirect_stdout(io.StringIO()) as shown:
+                                c.display(report)
+                            self.assertIn('Vehicle readback verified', shown.getvalue())
+                            self.assertIn('Stopped at transaction: journal_finalization_failed', shown.getvalue())
+                            self.assertNotIn('Coding: candidate_readback_verified', shown.getvalue())
+                        if case=='session_denied':
+                            self.fields(report['transaction'],failed_stage_name='extended_session',nrc='0x22',reset_attempted=False)
+                            self.assertEqual(connector.frames[-1][8:],b'\x10\x03')
+                            shown=io.StringIO()
+                            with redirect_stdout(shown): c.display(report)
+                            self.assertIn('Requested EXBOX/LEGAL_DISCLAIMER_TIME: 0x0A',shown.getvalue())
+                            self.assertIn('ECU rejection: extended_session; NRC 0x22.',shown.getvalue())
+                            self.assertIn('No coding-data write was attempted',shown.getvalue())
                         if case=='changed':
                             self.assertEqual(outcome.outcome,'original_changed')
                             self.assertFalse(report['transaction']['signing_providers']['NCDS']['signing_attempted'])
-                        if case in ('named',):
-                            self.fields(report,vehicle_bytes_confirmed_sent=1771,application_frames_sent=53,tcp_connections_opened=8)
-                            self.assertEqual(connector.groups[0x3001][58],10)
+                        if case in ('named','wide','resolution','chime'):
+                            self.fields(report,vehicle_bytes_confirmed_sent=1792,application_frames_sent=55,tcp_connections_opened=8)
+                            self.assertEqual(connector.groups[0x3001][58],10 if case=='named' else 0)
+                            self.assertEqual(connector.groups[0x3001][57],2 if case=='wide' else 1)
+                            self.assertEqual(connector.groups[0x3000][102],0x26 if case=='resolution' else 0x06)
                             self.assertEqual(connector.groups[0x3002][12],0x0e)
+                            self.assertEqual(connector.groups[0x3002][26],0x14 if case=='chime' else 0x1c)
                             j=journals[0]; facts=dict(prepared=outcome.prepared,as_public_key=public,expected_vin=VIN,
                                 expected_svk=synthetic_value(),expected_cps=VIN[-7:].encode(),profile=c.AuthProfile('opaque_parameters',8))
                             self.assertTrue(validate_journal(j.directory,expected_context=j._context,
                                 manifest_sha256=report['raw_artifacts']['manifest_sha256'],**facts)['complete_data_verified'])
-                            wrong=replace(outcome.prepared,edit=replace(outcome.prepared.edit,
+                            wrong=replace(outcome.prepared,edit=replace(outcome.prepared.edit, expected_masked=False,
                                 expected=dict(current.groups)[outcome.prepared.edit.group][outcome.prepared.edit.offset:
                                     outcome.prepared.edit.offset+len(outcome.prepared.edit.value)]))
                             with self.assertRaises(JournalError):
@@ -149,14 +209,38 @@ class CodingCommandTests(OfflineCase):
                             mocks[extra[3][0]].assert_not_called(); mocks[extra[4][0]].assert_not_called()
                             self.assertEqual(report['vehicle_bytes_confirmed_sent'],127)
                         if case in ('already','expected'): answer.assert_not_called()
-                        if case=='probe': mocks[extra[4][0]].assert_not_called()
+                        if case in ('probe', 'probe_error'): mocks[extra[4][0]].assert_not_called()
+                        if case in ('probe', 'seed_denied'):
+                            step, stage, total = (('session_probe', 'extended_session', 137) if case == 'probe' else
+                                                  ('session_seed_prerequisite', 'session_state', 192))
+                            self.fields(report, failed_step=step, failed_stage_name=stage, nrc='0x22',
+                                        reason='correlated_negative_response', vehicle_bytes_confirmed_sent=total,
+                                        traffic_accounting_uncertain=False)
+                            self.fields(report['steps'][-1], failed_stage_name=stage, nrc='0x22',
+                                        raw_artifacts=report['raw_artifacts'], stop_before_further_vehicle_traffic=True)
+                            capture = report['raw_artifacts']['directory']
+                            self.assertTrue((Path(capture) / 'manifest.json').is_file())
+                            with redirect_stdout(io.StringIO()) as shown:
+                                c.display(report)
+                            self.assertIn(f'Private capture: {capture}', shown.getvalue())
+                            self.assertIn(f'ECU rejection: {stage}; NRC 0x22.', shown.getvalue())
+                            self.assertIn('No coding-data write was attempted', shown.getvalue())
+                        if case == 'seed':
+                            self.fields(report, vehicle_bytes_confirmed_sent=192, tcp_close_uncertain=True)
+                            self.assertTrue(report['steps'][-1]['storage_uncertain'])
+                        if case == 'seed_width':
+                            self.fields(report, reason='unsupported_seed_width', vehicle_bytes_confirmed_sent=192,
+                                        raw_artifacts=report['steps'][-1]['raw_artifacts'])
                         if case=='unknown':
                             self.assertIsNone(report['vehicle_bytes_confirmed_sent']); self.assertIsNone(report['coding_write_performed'])
                             self.assertTrue(report['traffic_accounting_uncertain'])
-                        else: self.assertFalse(report['coding_write_performed'])
+                            with redirect_stdout(io.StringIO()) as shown:
+                                c.display(report)
+                            self.assertIn('Confirmed application bytes sent: unknown', shown.getvalue())
+                            self.assertNotIn('No coding-data write was attempted', shown.getvalue())
+                        else: self.assertIs(report['coding_write_performed'], False)
 
     def test_module_named_field_complete_command_cps_approval_and_restoration(self):
-        from pathlib import Path
         from i3enet.live_coding_snapshot import CodingSnapshotResult
         from i3enet.live_block import ModuleBlockResult
         from test_coding_transport import synthetic_inputs

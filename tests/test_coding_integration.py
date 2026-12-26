@@ -250,12 +250,17 @@ class CodingTransactionTests(OfflineCase):
     def test_selected_facade_requires_engine_and_seal_and_closes_both_roles(self):
         # Re-labelled synthetic data stays behind the fully mocked engine.
         inputs = replace(self.inputs, original=replace(self.inputs.original, provenance="unverified_import"))
-        for failure in ("none", "ncds", "engine", "public_report", "summary", "seal", "provider_close", "storage_close"):
+        local_failures = {"seal": "journal_finalization_failed", "verification": "journal_verification_failed",
+                          "provider_close": "provider_cleanup_uncertain", "storage_close": "storage_close_uncertain"}
+        for failure in ("none", "ncds", "engine", "public_report", "summary", *local_failures):
             with self.subTest(failure=failure), self.facade(inputs) as (ops, auth, ncds, journal, result):
                 faults = {"ncds": ops["load_coding_provider"], "engine": ops["execute_coding_transaction"],
                           "public_report": result.public_report, "summary": auth.safe_summary,
                           "seal": journal.finish, "provider_close": auth.close, "storage_close": journal.close}
-                if failure != "none": faults[failure].side_effect = OSError("PRIVATE")
+                if failure == "verification":
+                    journal.finish.return_value = {"complete_data_verified": False}
+                elif failure != "none":
+                    faults[failure].side_effect = OSError("PRIVATE")
                 order = Mock()
                 for label, name in (("storage", "CodingJournal"), ("AS", "load_auth_provider"),
                                     ("NCDS", "load_coding_provider"), ("engine", "execute_coding_transaction")):
@@ -266,6 +271,9 @@ class CodingTransactionTests(OfflineCase):
                 auth.close.assert_called_once(); journal.close.assert_called_once()
                 self.assertEqual(report["transaction_complete"], failure == "none")
                 self.assertNotIn("PRIVATE", repr(report))
+                if failure in local_failures:
+                    self.fields(report, outcome="integration_failed", reason=local_failures[failure],
+                                complete_candidate_signature_cps_readback_verified=True)
                 if failure == "ncds":
                     ops["execute_coding_transaction"].assert_not_called(); ncds.close.assert_not_called()
                     self.assertEqual(report["vehicle_bytes_confirmed_sent"], 0)

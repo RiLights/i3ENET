@@ -2,14 +2,16 @@
 from dataclasses import FrozenInstanceError
 from i3enet.network import DiscoveryNetwork
 from i3enet.policy import (
-    DISCOVERY_DATAGRAM, GATEWAY_VIN_FRAME, HEAD_UNIT_SVK_FRAME, EXBOX_REQUEST_FRAME, BDC_SVK_FRAME, BDC_PFFES_FRAME, VSG_SVK_FRAME, VSG_CONFIG_FRAME,
-    LiveDiscoveryPolicy, LiveGatewayIdentityPolicy, LiveHeadUnitSVKPolicy, LiveHeadUnitEXBOXPolicy, LiveBDCSVKPolicy, LiveBDCPfFesPolicy, LiveVSGSVKPolicy, LiveVSGConfigPolicy, Phase, PolicyViolation,
+    DISCOVERY_DATAGRAM, GATEWAY_VIN_FRAME, HEAD_UNIT_SVK_FRAME, EXBOX_REQUEST_FRAME, HMI_REQUEST_FRAME, AUDIO_REQUEST_FRAME, BDC_SVK_FRAME, BDC_PFFES_FRAME, VSG_SVK_FRAME, VSG_CONFIG_FRAME,
+    LiveDiscoveryPolicy, LiveGatewayIdentityPolicy, LiveHeadUnitSVKPolicy, LiveHeadUnitEXBOXPolicy, LiveHeadUnitHMIPolicy, LiveHeadUnitAudioPolicy, LiveBDCSVKPolicy, LiveBDCPfFesPolicy, LiveVSGSVKPolicy, LiveVSGConfigPolicy, Phase, PolicyViolation,
 )
 from support import OfflineCase, proofs
 
 READS = ((LiveGatewayIdentityPolicy,Phase.LIVE_GATEWAY_IDENTITY,GATEWAY_VIN_FRAME),
          (LiveHeadUnitSVKPolicy,Phase.LIVE_HEAD_UNIT_SVK,HEAD_UNIT_SVK_FRAME),
          (LiveHeadUnitEXBOXPolicy,Phase.LIVE_HEAD_UNIT_EXBOX,EXBOX_REQUEST_FRAME),
+         (LiveHeadUnitHMIPolicy,Phase.LIVE_HEAD_UNIT_HMI,HMI_REQUEST_FRAME),
+         (LiveHeadUnitAudioPolicy,Phase.LIVE_HEAD_UNIT_AUDIO,AUDIO_REQUEST_FRAME),
          (LiveBDCSVKPolicy,Phase.LIVE_BDC_SVK,BDC_SVK_FRAME),
          (LiveVSGSVKPolicy,Phase.LIVE_VSG_SVK,VSG_SVK_FRAME),
          (LiveVSGConfigPolicy,Phase.LIVE_VSG_CONFIG,VSG_CONFIG_FRAME),

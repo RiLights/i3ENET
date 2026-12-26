@@ -1,0 +1,25 @@
+private/
+artifacts/
+/IMG_0252.jpg
+
+# Only the shipped profiles belong in this directory. Keep local overrides private.
+/src/i3enet/data/*
+!/src/i3enet/data/__init__.py
+!/src/i3enet/data/BDC.json
+!/src/i3enet/data/BDC-AS.pem
+!/src/i3enet/data/BDC-NCDS.pem
+!/src/i3enet/data/HU.json
+!/src/i3enet/data/HU-AS.pem
+!/src/i3enet/data/HU-NCDS.pem
+!/src/i3enet/data/VSG01.json
+!/src/i3enet/data/VSG01-AS.pem
+!/src/i3enet/data/VSG01-NCDS.pem
+
+/build/
+/dist/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.DS_Store

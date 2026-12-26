@@ -250,6 +250,14 @@ class ExboxArtifactStore(GatewayIdentityArtifactStore):
         )
 
 
+class HMIArtifactStore(ExboxArtifactStore):
+    _category = "head-unit-hmi"
+
+
+class AudioArtifactStore(ExboxArtifactStore):
+    _category = "head-unit-audio"
+
+
 class BDCPfFesArtifactStore(ExboxArtifactStore):
     _category = "bdc-pffes"
 

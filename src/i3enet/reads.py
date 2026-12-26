@@ -131,6 +131,14 @@ def read_exbox(args: ReadRequest) -> dict:
     return _diagnostic_read(args, "exbox")
 
 
+def read_hmi(args: ReadRequest) -> dict:
+    return _diagnostic_read(args, "hmi")
+
+
+def read_audio(args: ReadRequest) -> dict:
+    return _diagnostic_read(args, "audio")
+
+
 def read_snapshot(args: ReadRequest, *, module: str = 'HU') -> dict:
     return _diagnostic_read(args, "snapshot", module=module)
 
@@ -138,7 +146,7 @@ def read_snapshot(args: ReadRequest, *, module: str = 'HU') -> dict:
 def _diagnostic_read(args: ReadRequest, kind: str, *, module: str = 'HU') -> dict:
     """Fixed proof-gated readers with shared reporting and private retention."""
     from . import live_identity as bounds, live_svk, live_block, live_coding_snapshot
-    from .artifacts import ArtifactError, GatewayIdentityArtifactStore, HeadUnitSVKArtifactStore, BDCSVKArtifactStore, ExboxArtifactStore, BDCPfFesArtifactStore, BDCMetadataArtifactStore
+    from .artifacts import ArtifactError, GatewayIdentityArtifactStore, HeadUnitSVKArtifactStore, BDCSVKArtifactStore, ExboxArtifactStore, HMIArtifactStore, AudioArtifactStore, BDCPfFesArtifactStore, BDCMetadataArtifactStore
     from .artifacts import VSGSVKArtifactStore, VSGConfigArtifactStore, VSGMetadataArtifactStore
     from .coding_snapshot_artifacts import CodingSnapshotArtifactStore, BDCSnapshotArtifactStore, VSGSnapshotArtifactStore
     from .coding_contract import contract
@@ -154,6 +162,8 @@ def _diagnostic_read(args: ReadRequest, kind: str, *, module: str = 'HU') -> dic
         "vsg_svk": ("read-vsg-svk", "vsg_svk", live_svk.VSG_SVK_REQUEST, VSGSVKArtifactStore),
         "vsg_config": ("read-vsg-config", "vsg_config", live_block.VSG_CONFIG_REQUEST, VSGConfigArtifactStore),
         "exbox": ("read-exbox", "exbox", live_block.EXBOX_REQUEST, ExboxArtifactStore),
+        "hmi": ("read-hmi", "hmi", live_block.HMI_REQUEST, HMIArtifactStore),
+        "audio": ("read-audio", "audio", live_block.AUDIO_REQUEST, AudioArtifactStore),
         "bdc_pffes": ("read-bdc-pffes", "bdc_pffes", live_block.BDC_PFFES_REQUEST, BDCPfFesArtifactStore),
         "snapshot": ("read-coding-snapshot", "coding_snapshot", snapshot_spec.requests,
                      {'HU':CodingSnapshotArtifactStore,'BDC':BDCSnapshotArtifactStore,'VSG01':VSGSnapshotArtifactStore}[module]),
@@ -191,7 +201,7 @@ def _diagnostic_read(args: ReadRequest, kind: str, *, module: str = 'HU') -> dic
         else:
             report.update(value_byte_count=None, value_sha256=None, value_interpretation=(
                 "opaque_private_value_requires_review" if kind in ("svk", "bdc_svk", "vsg_svk") else "opaque_private_coding_value_requires_review"))
-            if kind in ("exbox", "bdc_pffes", "vsg_config"):
+            if kind in ("exbox", "hmi", "audio", "bdc_pffes", "vsg_config"):
                 report.update(compatibility_status="unverified", field_mapping_status="unverified",
                               coding_backup_status="single_group_only_not_full_backup")
     identity = svk = None
@@ -202,7 +212,7 @@ def _diagnostic_read(args: ReadRequest, kind: str, *, module: str = 'HU') -> dic
         if kind != "vin":
             identity = load_gateway_vin_read_evidence(args.identity_directory,
                 manifest_sha256=args.identity_manifest_sha256, discovery=discovery)
-        if kind in ("exbox", "snapshot"):
+        if kind in ("exbox", "hmi", "audio", "snapshot"):
             svk = ({'HU':load_head_unit_svk_evidence,'BDC':load_bdc_svk_evidence,'VSG01':load_vsg_svk_evidence}[module] if kind == 'snapshot' else load_head_unit_svk_evidence)(args.svk_directory,
                 manifest_sha256=args.svk_manifest_sha256, discovery=discovery, identity=identity)
         elif bdc_group:
@@ -248,7 +258,7 @@ def _diagnostic_read(args: ReadRequest, kind: str, *, module: str = 'HU') -> dic
     if kind == "vin":
         report.update(gateway_diagnostic_address="0x10", identifier="0xF190")
     else:
-        meaning = {"svk": "SVKCurrent", "bdc_svk": "SVKCurrent", "vsg_svk": "SVKCurrent", "vsg_config": "VSG Configuration", "exbox": "EXBOX", "bdc_pffes": "PfFesMaster", "snapshot": "fixed_exact_cafd_coding_groups", **{k: n for k, (_, _, n) in live_block.METADATA.items()}}[kind]
+        meaning = {"svk": "SVKCurrent", "bdc_svk": "SVKCurrent", "vsg_svk": "SVKCurrent", "vsg_config": "VSG Configuration", "exbox": "EXBOX", "hmi": "HMI", "audio": "AUDIO_TUNER_TRAFFIC", "bdc_pffes": "PfFesMaster", "snapshot": "fixed_exact_cafd_coding_groups", **{k: n for k, (_, _, n) in live_block.METADATA.items()}}[kind]
         report.update(candidate_diagnostic_address=f'0x{snapshot_spec.target:02X}' if kind == 'snapshot' else "0x2D" if kind == "vsg_svk" or vsg_group else "0x40" if (kind == "bdc_svk" or bdc_group) else "0x63", identifier_meaning=meaning, identifier_evidence_status="SOURCE_CONFIRMED",
             identifier_evidence_origin="inspected_local_odx" if kind in ("bdc_svk", "vsg_svk") else ("authenticated_exact_cafd_and_inspected_read_contract" if kind == "snapshot" else "inspected_local_app_bytecode"),
             target_evidence_status="SOURCE_CONFIRMED", vehicle_support_status="UNVERIFIED")
@@ -257,7 +267,7 @@ def _diagnostic_read(args: ReadRequest, kind: str, *, module: str = 'HU') -> dic
                 {"identifier": f"0x{address:04X}", "expected_value_byte_length": size}
                 for address, size in snapshot_spec.groups])
         else:
-            report["identifier"] = "0xF101" if kind in ("svk", "bdc_svk", "vsg_svk") else "0x3000" if kind == "vsg_config" else "0x3221" if kind == "bdc_pffes" else f"0x{live_block.METADATA[kind][0]:04X}" if kind in live_block.METADATA else "0x3001"
+            report["identifier"] = "0xF101" if kind in ("svk", "bdc_svk", "vsg_svk") else "0x3000" if kind in ("vsg_config", "hmi") else "0x3002" if kind == "audio" else "0x3221" if kind == "bdc_pffes" else f"0x{live_block.METADATA[kind][0]:04X}" if kind in live_block.METADATA else "0x3001"
     if not args.live:
         report.update(outcome="plan_only", reason={
             "vin": "--live is required for the reviewed gateway VIN read",
@@ -266,6 +276,8 @@ def _diagnostic_read(args: ReadRequest, kind: str, *, module: str = 'HU') -> dic
             "vsg_svk": "--live is required for the fixed VSG current software read",
             "vsg_config": "--live is required for the exact VSG configuration read",
             "exbox": "--live is required for the reviewed EXBOX coding-group read",
+            "hmi": "--live is required for the reviewed HMI coding-group read",
+            "audio": "--live is required for the reviewed AUDIO_TUNER_TRAFFIC coding-group read",
             "bdc_pffes": "--live is required for the reviewed BDC PfFesMaster group read",
             "snapshot": "--live is required for the separately selected complete fixed group acquisition",
             **{k: '--live is required for the fixed selected module metadata read' for k in live_block.METADATA},
@@ -282,8 +294,9 @@ def _diagnostic_read(args: ReadRequest, kind: str, *, module: str = 'HU') -> dic
                 result = live_svk.read_bdc_svk_once(network, identity)
             elif kind == "vsg_svk":
                 result = live_svk.read_vsg_svk_once(network, identity)
-            elif kind == "exbox":
-                result = live_block.read_exbox_once(network, identity, svk)
+            elif kind in ("exbox", "hmi", "audio"):
+                result = {"exbox": live_block.read_exbox_once, "hmi": live_block.read_hmi_once,
+                          "audio": live_block.read_audio_once}[kind](network, identity, svk)
             elif vsg_group:
                 result = (live_block.read_vsg_config_once(network, identity, svk) if kind == 'vsg_config' else
                           live_block.read_vsg_metadata_once(kind, network, identity, svk))
@@ -296,12 +309,14 @@ def _diagnostic_read(args: ReadRequest, kind: str, *, module: str = 'HU') -> dic
             report.update(result.public_report())
             report.update(vehicle_contacted=None if result.tcp_connections_attempted else False,
                           diagnostic_tcp_opened=bool(result.tcp_connections_opened))
-            success = {"vin": "vin_match", "svk": "identity_value_observed", "bdc_svk": "identity_value_observed", "vsg_svk": "identity_value_observed", "vsg_config": "coding_value_observed", "exbox": "coding_value_observed", "bdc_pffes": "coding_value_observed", "snapshot": "snapshot_observed", **{k: "coding_value_observed" for k in live_block.METADATA}}[kind]
+            success = {"vin": "vin_match", "svk": "identity_value_observed", "bdc_svk": "identity_value_observed", "vsg_svk": "identity_value_observed", "vsg_config": "coding_value_observed", "exbox": "coding_value_observed", "hmi": "coding_value_observed", "audio": "coding_value_observed", "bdc_pffes": "coding_value_observed", "snapshot": "snapshot_observed", **{k: "coding_value_observed" for k in live_block.METADATA}}[kind]
             success_status = {"vin": "gateway_vin_response_matches_discovery",
                 "svk": "candidate_identity_response_via_previously_vin_matched_gateway",
                 "bdc_svk": "candidate_identity_response_via_previously_vin_matched_gateway",
                 "vsg_svk": "candidate_identity_response_via_previously_vin_matched_gateway",
                 "exbox": "coding_response_via_previously_vin_and_svk_observed_gateway",
+                "hmi": "coding_response_via_previously_vin_and_svk_observed_gateway",
+                "audio": "coding_response_via_previously_vin_and_svk_observed_gateway",
                 "bdc_pffes": "coding_response_via_previously_vin_and_svk_observed_gateway",
                 "vsg_config": "coding_response_via_previously_vin_and_svk_observed_gateway",
                 "snapshot": "original_groups_via_previously_vin_and_svk_observed_gateway",
@@ -327,7 +342,7 @@ def _diagnostic_read(args: ReadRequest, kind: str, *, module: str = 'HU') -> dic
                     receipt = store.save_identity(result, report.copy(), discovery)
                 elif kind in ("svk", "bdc_svk", "vsg_svk"):
                     receipt = store.save_svk(result, report.copy(), identity)
-                elif kind == 'exbox' or vsg_group or bdc_group:
+                elif kind in ('exbox', 'hmi', 'audio') or vsg_group or bdc_group:
                     receipt = store.save_block(result, report.copy(), identity, svk)
                 else:
                     receipt = store.save_snapshot(result, report.copy(), identity, svk, network)

@@ -20,6 +20,9 @@ classifiers = [
 [project.scripts]
 i3enet = "i3enet.cli:main"
 
+[tool.setuptools]
+include-package-data = false
+
 [tool.setuptools.dynamic]
 version = {attr = "i3enet.__version__"}
 
@@ -29,4 +32,8 @@ include = ["i3enet", "i3enet.data"]
 namespaces = false
 
 [tool.setuptools.package-data]
-"i3enet.data" = ["*.json", "*.pem"]
+"i3enet.data" = [
+  "BDC.json", "BDC-AS.pem", "BDC-NCDS.pem",
+  "HU.json", "HU-AS.pem", "HU-NCDS.pem",
+  "VSG01.json", "VSG01-AS.pem", "VSG01-NCDS.pem",
+]

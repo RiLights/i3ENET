@@ -260,6 +260,8 @@ class CodingTransportResult:
     expected_cps: bytes | None = field(repr=False)
     fresh_seed: bytes | None = field(repr=False)
     module: str = 'HU'
+    failed_stage_name: str | None = None
+    nrc: int | None = None
 
     def __repr__(self):
         return f"CodingTransportResult(outcome={self.outcome!r}, private_values=<omitted>)"
@@ -277,7 +279,9 @@ class CodingTransportResult:
             "evidence_status": self.evidence_status, "original_provenance": self.provenance,
             "vehicle_traffic_performed": self.evidence_status == "LOCAL_OBSERVATION" and self.application_attempts > 0,
             "vehicle_contacted": False if self.evidence_status == "SYNTHETIC_FIXTURE" or not self.connection_attempts else None,
-            "outcome": self.outcome, "reason": self.reason, "tcp_connections_attempted": self.connection_attempts,
+            "outcome": self.outcome, "reason": self.reason,
+            "failed_stage_name": self.failed_stage_name,
+            "nrc": None if self.nrc is None else f"0x{self.nrc:02X}", "tcp_connections_attempted": self.connection_attempts,
             "tcp_connections_opened": self.connections_opened, "tcp_connection_uncertain": self.connection_uncertain,
             "application_frames_attempted": self.application_attempts, "application_frames_sent": self.application_frames_sent,
             "vehicle_bytes_confirmed_sent": self.application_bytes_sent, "transmission_uncertain": self.transmission_uncertain,
@@ -321,6 +325,7 @@ def execute_coding_transaction(inputs: TransactionInputs, selection: Transaction
     conn_index = 0
     start = last_at = None
     outcome, reason = "denied", "coding_transaction_not_selected"
+    failed_stage_name = terminal_nrc = None
     monotonic = time.monotonic if clock is None else clock
     pause = time.sleep if wait is None else wait
     factory = NativeCodingConnector() if connector is None else connector
@@ -413,7 +418,7 @@ def execute_coding_transaction(inputs: TransactionInputs, selection: Transaction
 
         def exchange(index, frame, parser):
             nonlocal app_attempts, sent, confirmed, transmission_uncertain, received_bytes, received_chunks
-            nonlocal connection_received, connection_chunks, writes, reset_attempted
+            nonlocal connection_received, connection_chunks, writes, reset_attempted, failed_stage_name, terminal_nrc
             stage = stages[index]
             remaining(connection_end)
             conn.assert_bound(inputs.network, connection_end)
@@ -492,6 +497,7 @@ def execute_coding_transaction(inputs: TransactionInputs, selection: Transaction
                     if pdu[:1] == b"\x7f":
                         nrc = p.negative_response(pdu, uds[0])
                         if nrc != 0x78:
+                            failed_stage_name, terminal_nrc = stage, nrc
                             record("completed", token, "negative_response", nrc, pending)
                             raise _Stop("negative_response", "coding_transaction_terminal_negative")
                         pending += 1
@@ -637,4 +643,4 @@ def execute_coding_transaction(inputs: TransactionInputs, selection: Transaction
         outcome, reason, attempts, opened, connection_uncertain,
         app_attempts, sent, confirmed, transmission_uncertain, received_bytes, received_chunks, tuple(completed),
         writes, reset_attempted, close_uncertain, timing_complete, elapsed, prepared, readback, current_svk, cps, seed,
-        module)
+        module, failed_stage_name=failed_stage_name, nrc=terminal_nrc)

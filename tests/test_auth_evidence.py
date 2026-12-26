@@ -46,11 +46,11 @@ class AuthFixture:
 
     def success(self, mode="observe_extended_session", *, parameters=SYNTHETIC_PARAMETERS,
                 seed=SYNTHETIC_SEED, pending=0):
-        count = {"observe_extended_session": 1, "capture_auth_seed": 3, 'capture_bdc_seed_and_default':5,'capture_vsg_seed_and_default':5}[mode]
+        count = {"observe_extended_session": 1, "capture_auth_seed": 3, "capture_hu_seed_and_default": 5, 'capture_bdc_seed_and_default':5,'capture_vsg_seed_and_default':5}[mode]
         commands = {"observe_extended_session": "observe-head-unit-extended-session",
-                    "capture_auth_seed": "prepare-head-unit-auth", 'capture_bdc_seed_and_default':'prepare-bdc-auth','capture_vsg_seed_and_default':'prepare-vsg-auth'}
+                    "capture_auth_seed": "prepare-head-unit-auth", "capture_hu_seed_and_default": "prepare-head-unit-auth-default", 'capture_bdc_seed_and_default':'prepare-bdc-auth','capture_vsg_seed_and_default':'prepare-vsg-auth'}
         outcomes = {"observe_extended_session": "extended_session_observed",
-                    "capture_auth_seed": "authentication_seed_observed",'capture_bdc_seed_and_default':'authentication_seed_default_session_observed',
+                    "capture_auth_seed": "authentication_seed_observed", "capture_hu_seed_and_default": "authentication_seed_default_session_observed",'capture_bdc_seed_and_default':'authentication_seed_default_session_observed',
                     'capture_vsg_seed_and_default':'authentication_seed_default_session_observed'}
         stages = ("extended_session", "coding_session", "security_seed", 'default_session', 'session_state')[:count]
         target = {'HU':0x63,'BDC':0x40,'VSG01':0x2D}[self.module]

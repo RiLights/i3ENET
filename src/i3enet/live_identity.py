@@ -183,11 +183,17 @@ def _read_once(kind: str, network: GatewayNetwork, evidence, svk=None):
             request_bytes, target = client.VSG_SVK_REQUEST, 0x2D
             policy_type, phase = client.LiveVSGSVKPolicy, Phase.LIVE_VSG_SVK
         success, invalid_response = "identity_value_observed", "invalid_identity_value_response"
-    elif kind in ("exbox", "bdc_pffes", "vsg_config", "bdc_timing", "bdc_state", "bdc_cps", "vsg_timing", "vsg_state", "vsg_cps"):
+    elif kind in ("exbox", "hmi", "audio", "bdc_pffes", "vsg_config", "bdc_timing", "bdc_state", "bdc_cps", "vsg_timing", "vsg_state", "vsg_cps"):
         from . import live_block as client
         request_bytes, target, did = client.EXBOX_REQUEST, 0x63, 0x3001
         result_type, policy_type, phase = client.ModuleBlockResult, client.LiveHeadUnitEXBOXPolicy, Phase.LIVE_HEAD_UNIT_EXBOX
-        if kind == "bdc_pffes":
+        if kind == "hmi":
+            request_bytes, did = client.HMI_REQUEST, 0x3000
+            policy_type, phase = client.LiveHeadUnitHMIPolicy, Phase.LIVE_HEAD_UNIT_HMI
+        elif kind == "audio":
+            request_bytes, did = client.AUDIO_REQUEST, 0x3002
+            policy_type, phase = client.LiveHeadUnitAudioPolicy, Phase.LIVE_HEAD_UNIT_AUDIO
+        elif kind == "bdc_pffes":
             request_bytes, target, did = client.BDC_PFFES_REQUEST, 0x40, 0x3221
             policy_type, phase = client.LiveBDCPfFesPolicy, Phase.LIVE_BDC_PFFES
         elif kind == 'vsg_config':
@@ -232,7 +238,7 @@ def _read_once(kind: str, network: GatewayNetwork, evidence, svk=None):
         if not valid_evidence:
             outcome, reason = "evidence_mismatch", ("discovery_evidence_not_bound_to_network" if kind == "vin"
                                                      else "verified_vin_evidence_not_bound_to_network")
-        elif kind == "exbox" and not client._exbox_svk_evidence_matches(network, evidence, svk):
+        elif kind in ("exbox", "hmi", "audio") and not client._exbox_svk_evidence_matches(network, evidence, svk):
             outcome, reason = "evidence_mismatch", "verified_svk_evidence_not_bound_to_network_or_identity"
         elif kind.startswith('vsg_') and kind != 'vsg_svk' and not client._vsg_svk_evidence_matches(network, evidence, svk):
             outcome, reason = 'evidence_mismatch', 'verified_vsg_svk_evidence_not_bound_to_network_or_identity'
@@ -363,7 +369,7 @@ def _read_once(kind: str, network: GatewayNetwork, evidence, svk=None):
                                     done = True
                                     break
                                 response = parse_read_data_response(incoming.diagnostic_payload, request,
-                                                                    expected_value_length=(17 if kind in ("vin", "bdc_pffes") else 8 if kind == 'vsg_config' else
+                                                                    expected_value_length=(152 if kind == "hmi" else 150 if kind == "audio" else 17 if kind in ("vin", "bdc_pffes") else 8 if kind == 'vsg_config' else
                                                                         client.METADATA[kind][1] if kind in ("bdc_timing", "bdc_state", "bdc_cps", "vsg_timing", "vsg_state", "vsg_cps") else None))
                                 if isinstance(response, NegativeResponse):
                                     nrc = response.code
@@ -374,7 +380,10 @@ def _read_once(kind: str, network: GatewayNetwork, evidence, svk=None):
                                     pending_count += 1
                                     response_deadline = min(overall_deadline, received_at + PENDING_RESPONSE_WINDOW_SECONDS)
                                     continue
-                                if kind in ("bdc_pffes", "vsg_config", "bdc_timing", "bdc_state", "bdc_cps", "vsg_timing", "vsg_state", "vsg_cps") and ack_count != 1:
+                                if ack_count != 1 and kind in (
+                                    "hmi", "audio", "bdc_pffes", "vsg_config",
+                                    "bdc_timing", "bdc_state", "bdc_cps", "vsg_timing", "vsg_state", "vsg_cps",
+                                ):
                                     outcome, reason = "unexpected_response", "ack_missing_or_out_of_order"
                                     done = True
                                     break
@@ -473,7 +482,7 @@ def _read_once(kind: str, network: GatewayNetwork, evidence, svk=None):
         elapsed, response_elapsed, experiment_elapsed,
         **({"vin_comparison": vin_comparison} if kind == "vin" else
            {"diagnostic_address": target} if kind in ("svk", "bdc_svk", "vsg_svk") else {}),
-        **({"diagnostic_address": target, "identifier": did} if kind in ("exbox", "bdc_pffes", "vsg_config", "bdc_timing", "bdc_state", "bdc_cps", "vsg_timing", "vsg_state", "vsg_cps") else {}),
+        **({"diagnostic_address": target, "identifier": did} if kind in ("exbox", "hmi", "audio", "bdc_pffes", "vsg_config", "bdc_timing", "bdc_state", "bdc_cps", "vsg_timing", "vsg_state", "vsg_cps") else {}),
         timing_complete=timing_complete, tcp_close_uncertain=tcp_close_uncertain,
     )
 

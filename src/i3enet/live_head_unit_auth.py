@@ -50,6 +50,7 @@ class AuthPhase(Enum):
     DENY = 'deny'
     OBSERVE_EXTENDED_SESSION = 'observe_extended_session'
     CAPTURE_AUTH_SEED = 'capture_auth_seed'
+    CAPTURE_HU_SEED_AND_DEFAULT = 'capture_hu_seed_and_default'
     VALIDATE_BDC_AUTH = 'validate_bdc_auth'
     CAPTURE_BDC_SEED_AND_DEFAULT = 'capture_bdc_seed_and_default'
     CAPTURE_VSG_SEED_AND_DEFAULT = 'capture_vsg_seed_and_default'
@@ -93,9 +94,11 @@ class LiveHeadUnitAuthPolicy:
             GatewayNetwork.__post_init__(self.network)
         except (NetworkPreflightError, TypeError, ValueError, AttributeError):
             raise PolicyViolation('authentication_network_invalid') from None
-        maximum = {AuthPhase.OBSERVE_EXTENDED_SESSION: 1, AuthPhase.CAPTURE_AUTH_SEED: 3,
+        maximum = {AuthPhase.OBSERVE_EXTENDED_SESSION: 1, AuthPhase.CAPTURE_AUTH_SEED: 3, AuthPhase.CAPTURE_HU_SEED_AND_DEFAULT: 5,
                    AuthPhase.VALIDATE_BDC_AUTH: 6, AuthPhase.CAPTURE_BDC_SEED_AND_DEFAULT: 5,
                    AuthPhase.CAPTURE_VSG_SEED_AND_DEFAULT: 5}[self.phase]
+        if self.phase is AuthPhase.CAPTURE_HU_SEED_AND_DEFAULT and self.module != 'HU':
+            raise PolicyViolation('authentication_module_invalid')
         if self.phase in (AuthPhase.VALIDATE_BDC_AUTH, AuthPhase.CAPTURE_BDC_SEED_AND_DEFAULT) and self.module != 'BDC':
             raise PolicyViolation('authentication_module_invalid')
         if self.phase is AuthPhase.CAPTURE_VSG_SEED_AND_DEFAULT and self.module != 'VSG01':
@@ -153,6 +156,7 @@ class HeadUnitAuthResult:
         modes = {
             AuthPhase.OBSERVE_EXTENDED_SESSION.value: (1, 10, 'extended_session_observed'),
             AuthPhase.CAPTURE_AUTH_SEED.value: (3, 34, 'authentication_seed_observed'),
+            AuthPhase.CAPTURE_HU_SEED_AND_DEFAULT.value: (5, 55, 'authentication_seed_default_session_observed'),
             AuthPhase.VALIDATE_BDC_AUTH.value: (6, 197, 'bdc_authentication_default_session_observed'),
             AuthPhase.CAPTURE_BDC_SEED_AND_DEFAULT.value: (5, 55, 'authentication_seed_default_session_observed'),
             AuthPhase.CAPTURE_VSG_SEED_AND_DEFAULT.value: (5,55,'authentication_seed_default_session_observed'),
@@ -177,9 +181,12 @@ class HeadUnitAuthResult:
                         and verify_security_access(self.seed, self.request_bytes[3][10:], self.as_public_key, module='BDC')
                         )
         if count in (5,6):
-            complete = (complete and self.module == ('VSG01' if self.mode == 'capture_vsg_seed_and_default' else 'BDC')
+            complete = (complete and self.module == ('HU' if self.mode == 'capture_hu_seed_and_default' else 'VSG01' if self.mode == 'capture_vsg_seed_and_default' else 'BDC')
                         and self.request_bytes[-2:] == tuple(auth_request(self.mode,self.module,i) for i in range(count-2,count)))
         seed = self.seed if complete and count >= 3 else None
+        failed_stage = None
+        if not complete and len(self.completed_stage_names) < self.application_frames_attempted <= count:
+            failed_stage = auth_stages(self.mode)[len(self.completed_stage_names)]
         return {
             'mode': self.mode, 'outcome': self.outcome, 'reason': self.reason,
             'tcp_connections_attempted': self.tcp_connections_attempted,
@@ -192,6 +199,7 @@ class HeadUnitAuthResult:
             'tcp_close_uncertain': self.tcp_close_uncertain, 'tcp_control_traffic_counted': False,
             'received_chunks': len(self.recv_chunks), 'received_bytes': sum(len(c.data) for c in self.recv_chunks),
             'completed_stage_names': list(self.completed_stage_names), 'completed_stage_count': len(self.completed_stage_names),
+            'failed_stage_name': failed_stage,
             'ack_count': self.ack_count, 'pending_count': self.pending_count,
             'nrc': None if self.nrc is None else f'0x{self.nrc:02X}',
             'last_control': None if self.last_control is None else f'0x{self.last_control:04X}',
@@ -243,6 +251,13 @@ def capture_auth_seed_once(network: GatewayNetwork, evidence: GatewayVINReadEvid
                            svk: HeadUnitSVKEvidence, profile: AuthProfile) -> HeadUnitAuthResult:
     """Prepare extended/coding session and capture a seed; never invoke a signer."""
     return _exchange(network, evidence, svk, AuthPhase.CAPTURE_AUTH_SEED, profile)
+
+
+def capture_hu_seed_once(network, evidence, svk, profile):
+    """Capture the HU seed width, return to default and verify F186 before close."""
+    if type(svk) is not HeadUnitSVKEvidence:
+        raise AuthContractError("hu_auth_module_required")
+    return _exchange(network, evidence, svk, AuthPhase.CAPTURE_HU_SEED_AND_DEFAULT, profile)
 
 
 def capture_bdc_seed_once(network, evidence, svk, profile):
@@ -329,7 +344,7 @@ def _exchange(network, evidence, svk, phase, profile, provider=None) -> HeadUnit
             if type(profile) is not AuthProfile:
                 raise _Stop('profile_invalid', 'reviewed_authentication_profile_required')
             AuthProfile.__post_init__(profile)
-            if phase in (AuthPhase.CAPTURE_AUTH_SEED, AuthPhase.CAPTURE_BDC_SEED_AND_DEFAULT, AuthPhase.CAPTURE_VSG_SEED_AND_DEFAULT) and profile.seed_byte_length is not None:
+            if phase in (AuthPhase.CAPTURE_AUTH_SEED, AuthPhase.CAPTURE_HU_SEED_AND_DEFAULT, AuthPhase.CAPTURE_BDC_SEED_AND_DEFAULT, AuthPhase.CAPTURE_VSG_SEED_AND_DEFAULT) and profile.seed_byte_length is not None:
                 raise _Stop('profile_invalid', 'capture_must_not_assume_seed_length')
         if phase is AuthPhase.VALIDATE_BDC_AUTH and (module != 'BDC' or
                 not _provider_matches(provider, unused_required=True, module='BDC')):

@@ -32,6 +32,7 @@ FIXED_REQUESTS = tuple(bytes.fromhex(s) for s in (
 MODES = {
     "observe_extended_session": ("observe-head-unit-extended-session", "extended_session_observed", 1),
     "capture_auth_seed": ("prepare-head-unit-auth", "authentication_seed_observed", 3),
+    "capture_hu_seed_and_default": ("prepare-head-unit-auth-default", "authentication_seed_default_session_observed", 5),
     "validate_bdc_auth": ("validate-bdc-auth", "bdc_authentication_default_session_observed", 6),
     "capture_bdc_seed_and_default": ("prepare-bdc-auth", "authentication_seed_default_session_observed", 5),
     'capture_vsg_seed_and_default': ('prepare-vsg-auth','authentication_seed_default_session_observed',5),
@@ -39,7 +40,8 @@ MODES = {
 
 
 def auth_stages(mode):
-    suffix = {"validate_bdc_auth": ("security_key", "default_session", "session_state"),
+    suffix = {"capture_hu_seed_and_default": ("default_session", "session_state"),
+              "validate_bdc_auth": ("security_key", "default_session", "session_state"),
               "capture_bdc_seed_and_default": ("default_session", "session_state"),
               'capture_vsg_seed_and_default': ('default_session','session_state')}.get(mode, ())
     return STAGES + suffix if suffix else STAGES[:MODES[mode][2]]
@@ -48,7 +50,7 @@ def auth_stages(mode):
 def auth_request(mode, module, index, key_frame=None):
     stage = auth_stages(mode)[index]
     if index < 3: return auth_requests(module)[index]
-    _require(module == ('VSG01' if mode == 'capture_vsg_seed_and_default' else 'BDC'), 'auth_mode_module_mismatch')
+    _require(module == ('HU' if mode == 'capture_hu_seed_and_default' else 'VSG01' if mode == 'capture_vsg_seed_and_default' else 'BDC'), 'auth_mode_module_mismatch')
     target = bytes((contract(module).target,))
     return {'security_key': key_frame, 'default_session': bytes.fromhex('000000040001f4') + target + b'\x10\x01',
             'session_state': bytes.fromhex('000000050001f4') + target + bytes.fromhex('22f186')}[stage]
@@ -136,6 +138,7 @@ def validate_capture(manifest: dict[str, object], requests: tuple[bytes, ...],
     if mode == "validate_bdc_auth":
         _require(module == 'BDC' and type(as_public_key) is RSA1024PublicKey,
                  'bdc_auth_public_key_required')
+    if mode == "capture_hu_seed_and_default": _require(module == "HU")
     if mode == "capture_bdc_seed_and_default": _require(module == 'BDC')
     if mode == 'capture_vsg_seed_and_default': _require(module == 'VSG01')
     if module == 'VSG01': _require(mode in ('observe_extended_session','capture_vsg_seed_and_default'))
@@ -174,7 +177,7 @@ def validate_capture(manifest: dict[str, object], requests: tuple[bytes, ...],
         _require(len(requests[3]) == 142 and requests[3][:10] == bytes.fromhex('000000880001f4402702'))
         for key in ('as_signature_verified', 'authentication_acceptance_observed', 'default_session_observed'):
             _require(report.get(key) is True)
-    if mode in ('validate_bdc_auth', 'capture_bdc_seed_and_default','capture_vsg_seed_and_default'):
+    if mode in ('validate_bdc_auth', 'capture_hu_seed_and_default', 'capture_bdc_seed_and_default','capture_vsg_seed_and_default'):
         _require(requests[-2:] == tuple(auth_request(mode,module,i) for i in range(count-2,count)))
         _require(report.get('default_session_observed') is True)
     _require(type(report.get("pending_count")) is int and 0 <= report["pending_count"] <= count * 4)
@@ -357,7 +360,7 @@ def load_auth_seed_evidence(directory: Path, manifest_sha256: str, *,
                             session_evidence: AuthSessionEvidence,
                             mode: str = 'capture_auth_seed') -> AuthenticationSeedEvidence:
     _require(type(session_evidence) is AuthSessionEvidence)
-    _require(mode in ('capture_auth_seed', 'capture_bdc_seed_and_default','capture_vsg_seed_and_default'))
+    _require(mode in ('capture_auth_seed', 'capture_hu_seed_and_default', 'capture_bdc_seed_and_default','capture_vsg_seed_and_default'))
     facts = _load_original(directory, manifest_sha256, mode, identity, svk,
                            session_evidence.session_layout, session_evidence)
     _require(facts.seed is not None)

@@ -21,7 +21,7 @@ from .block_evidence import load_bdc_cps_original, load_vsg_cps_original
 from .coding_transport import TransactionPhase, TransactionSelection
 from .signing_keys import SigningKeyError, configuration_pin, bundled_configuration
 from .evidence import EvidenceError, load_gateway_identity_evidence, load_gateway_vin_read_evidence
-from .live_head_unit_auth import AuthProfile, observe_extended_session_once, capture_auth_seed_once, capture_bdc_seed_once, capture_vsg_seed_once
+from .live_head_unit_auth import AuthProfile, observe_extended_session_once, capture_hu_seed_once, capture_bdc_seed_once, capture_vsg_seed_once
 from .network import identity_preflight
 from .profiles import MODULES, CODING_MODULES, resolve_parameter, module_identity
 from .coding_transaction import PinnedOriginal, CodingProofs, run_coding_transaction
@@ -29,6 +29,8 @@ from .svk import load_head_unit_svk_evidence, load_bdc_svk_evidence, load_vsg_sv
 
 _COUNTERS = ('vehicle_bytes_confirmed_sent', 'application_frames_attempted', 'application_frames_sent',
              'tcp_connections_attempted', 'tcp_connections_opened', 'vehicle_packets_attempted', 'vehicle_packets_sent')
+_AUTH_STEPS = ('session_probe', 'session_seed_prerequisite')
+_UNVERIFIED_WRITE_WARNING = 'This write and its effect remain unverified on a vehicle.'
 
 
 def add_arguments(parser):
@@ -68,18 +70,29 @@ def selected_edit(args):
 
 def _auth_capture(reader, network, identity, svk, session=None):
     module = svk_module(svk)
-    with {'HU':HeadUnitAuthenticationArtifactStore, 'BDC':BDCAuthenticationArtifactStore,
-          'VSG01':VSGAuthenticationArtifactStore}[module](Path.cwd()) as store:
-        result = (reader(network, identity, svk) if session is None else
-                  reader(network, identity, svk, AuthProfile('opaque_parameters')))
-        report = result.public_report()
-        report.update(command=auth_command(result.mode, module), implementation_version=__version__, exchange_mode=result.mode,
-            source_interface=network.interface, source_address=network.source_address,
-            gateway_address=network.gateway_address, interface_index=network.interface_index,
-            selected_session_layout=None if session is None else 'opaque_parameters')
-        report['raw_artifacts'] = store.save_auth(result, report, identity, svk, session_evidence=session)
+    store_type = {'HU': HeadUnitAuthenticationArtifactStore, 'BDC': BDCAuthenticationArtifactStore,
+                  'VSG01': VSGAuthenticationArtifactStore}[module]
+    report = None
+    try:
+        with store_type(Path.cwd()) as store:
+            result = (reader(network, identity, svk) if session is None else
+                      reader(network, identity, svk, AuthProfile('opaque_parameters')))
+            report = result.public_report()
+            report.update(command=auth_command(result.mode, module), implementation_version=__version__, exchange_mode=result.mode,
+                source_interface=network.interface, source_address=network.source_address,
+                gateway_address=network.gateway_address, interface_index=network.interface_index,
+                selected_session_layout=None if session is None else 'opaque_parameters')
+            report['raw_artifacts'] = store.save_auth(result, report, identity, svk, session_evidence=session)
+    except (OSError, KeyboardInterrupt):
+        if report is None:
+            raise
+        report.setdefault('raw_artifacts', {'directory': str(store.directory), 'complete': False})
+        report.update(stop_before_further_vehicle_traffic=True, storage_uncertain=True,
+                      reason=report.get('reason') or 'authentication_artifact_retention_failed')
+    # Let perform() record even an unsuccessful capture before stopping the command.
     if report['raw_artifacts'].get('complete_original_stream_validated') is not True:
-        raise EvidenceError('authentication_originals_incomplete')
+        report.update(stop_before_further_vehicle_traffic=True,
+                      reason=report.get('reason') or 'authentication_originals_incomplete')
     return report
 
 
@@ -91,8 +104,8 @@ def run(args):
         mode='live_coding' if args.live else 'coding_plan', outcome='plan_only', source_address=args.ip, ecu=args.ecu,
         **module_identity(args.ecu),
         steps=[], transaction_complete=False,
-        maximum_application_frames={'HU':53,'BDC':353,'VSG01':37}.get(args.ecu,0) if supported else 0,
-        maximum_application_bytes={'HU':1771,'BDC':10880,'VSG01':699}.get(args.ecu,0) if supported else 0,
+        maximum_application_frames={'HU':55,'BDC':353,'VSG01':37}.get(args.ecu,0) if supported else 0,
+        maximum_application_bytes={'HU':1792,'BDC':10880,'VSG01':699}.get(args.ecu,0) if supported else 0,
         maximum_tcp_connections=8 if args.ecu == 'HU' else 9 if supported else 0, maximum_udp_packets=1 if supported else 0,
         transaction_maximum_application_frames=frames, transaction_maximum_application_bytes=byte_cap,
         coding_write_performed=False, transmission_uncertain=False, traffic_accounting_uncertain=False)
@@ -101,8 +114,10 @@ def run(args):
     stage = 'selection'
     try:
         edit = selected_edit(args)
+        parameter = resolve_parameter(args.ecu, args.parameter)
         report.update(logical_change=edit.summary(), parameter=args.parameter,
                       parameter_value_hex='0x' + _hex(args.value).hex().upper(),
+                      vehicle_write_unverified=parameter.vehicle_write_unverified,
                       meaning_evidence_status='SOURCE_SUPPORTED', planned_whole_group_count=len(spec.groups),
                       activation='reset' if args.ecu == 'HU' else 'default_session')
         if not args.live:
@@ -136,6 +151,8 @@ def run(args):
                     report[key] += amount
             in_flight = False
             if not read_workflow._successful(step, expected):
+                if name in _AUTH_STEPS:
+                    raise EvidenceError(step.get('reason') or 'authentication_prerequisite_failed')
                 raise EvidenceError('coding_prerequisite_failed')
             return step
 
@@ -174,7 +191,6 @@ def run(args):
                 raise EvidenceError('original_cps_mismatch')
         stage = 'review_selected_edit'
         selected = dict(snapshot.groups)[edit.group][edit.offset:edit.offset + len(edit.value)]
-        parameter = resolve_parameter(args.ecu, args.parameter)
         decoded = parameter.decode(dict(snapshot.groups)[edit.group])
         if _hex(decoded['parameter_value_hex']) not in dict(parameter.meanings):
             raise CodingPreparationError('named_parameter_original_not_supported')
@@ -186,7 +202,10 @@ def run(args):
         print(f'Parameter: {args.parameter}; selected original bytes are retained privately.', file=sys.stderr)
         print(f"Approve {len(spec.groups)} whole groups/signature, coding metadata, {report['activation']} and complete readback; no automatic retry/restore.", file=sys.stderr)
         print('Use at your own risk. No warranties or guarantees of compatibility, successful coding or recovery.', file=sys.stderr)
-        print('Coding tested on a 2017 BMW i3 with the supported software profiles.', file=sys.stderr)
+        if parameter.vehicle_write_unverified:
+            print(_UNVERIFIED_WRITE_WARNING, file=sys.stderr)
+        else:
+            print('Coding tested on a 2017 BMW i3 with the supported software profiles.', file=sys.stderr)
         print('Approval acknowledges these risks and confirms a parked/awake car, exclusive diagnostics and your recovery fallback for this module.', file=sys.stderr)
         approval = 'CODE HEADUNIT' if args.ecu == 'HU' else f'CODE {args.ecu}'
         print(f'Type {approval} to approve: ', end='', flush=True, file=sys.stderr)
@@ -201,7 +220,7 @@ def run(args):
         pins['session'] = PinnedOriginal(Path(probe_artifact['directory']), probe_artifact['manifest_sha256'])
         probe = load_auth_session_evidence(pins['session'].directory, pins['session'].manifest_sha256,
             identity=identity, svk=svk, session_layout='opaque_parameters')
-        seed_mode, seed_reader = {'HU':('capture_auth_seed',capture_auth_seed_once),
+        seed_mode, seed_reader = {'HU':('capture_hu_seed_and_default',capture_hu_seed_once),
             'BDC':('capture_bdc_seed_and_default',capture_bdc_seed_once),
             'VSG01':('capture_vsg_seed_and_default',capture_vsg_seed_once)}[args.ecu]
         seed_report = perform('session_seed_prerequisite', lambda: _auth_capture(
@@ -225,6 +244,8 @@ def run(args):
         attempts = transaction.get('coding_group_write_attempts')
         report.update(transaction=transaction, outcome=transaction.get('outcome', 'coding_stopped'),
             reason=transaction.get('reason'), transaction_complete=transaction.get('transaction_complete') is True,
+            readback_verified=transaction.get('complete_candidate_signature_cps_readback_verified') is True,
+            failed_stage_name=transaction.get('failed_stage_name'), nrc=transaction.get('nrc'),
             coding_write_performed=(attempts > 0 if type(attempts) is int else
                                     False if transaction.get('vehicle_traffic_performed') is False else None),
             traffic_accounting_uncertain=any(report[key] is None for key in _COUNTERS),
@@ -241,7 +262,13 @@ def run(args):
                       'coding_or_original_validation_failed', failed_step=stage)
         if in_flight:
             report.update({key: None for key in _COUNTERS})
-            report.update(traffic_accounting_uncertain=True, transmission_uncertain=True, coding_write_performed=None)
+            report.update(traffic_accounting_uncertain=True, transmission_uncertain=True)
+            if stage == 'coding_transaction':
+                report['coding_write_performed'] = None
+        elif stage in _AUTH_STEPS:
+            capture = report['steps'][-1]
+            report.update(raw_artifacts=capture.get('raw_artifacts'),
+                          failed_stage_name=capture.get('failed_stage_name'), nrc=capture.get('nrc'))
     return report
 
 
@@ -250,19 +277,33 @@ def display(report):
     print(f"Coding: {report['outcome']}; Mac IP: {report['source_address']}; ECU: {target}")
     change = report.get('logical_change')
     if change:
-        print(f"{report['parameter']}: {report['parameter_value_hex']}")
+        label = "" if report.get("transaction_complete") else "Current " if report["outcome"] == "already_set" else "Requested "
+        print(f"{label}{report['parameter']}: {report['parameter_value_hex']}")
     if report['outcome'] == 'plan_only':
+        if report.get('vehicle_write_unverified'):
+            print(_UNVERIFIED_WRITE_WARNING)
         print('Offline plan: fresh originals -> review/approval -> authentication/signing -> whole groups/activation/readback.')
         print('Add --live to capture and review the selected software profile.')
     else:
-        print(f"Confirmed application bytes sent: {report['vehicle_bytes_confirmed_sent']}")
+        confirmed = report['vehicle_bytes_confirmed_sent']
+        print(f"Confirmed application bytes sent: {confirmed if confirmed is not None else 'unknown'}")
         artifact = report.get('raw_artifacts') or {}
         if artifact.get('directory'):
-            print(f"Private journal: {artifact['directory']}")
+            kind = 'journal' if 'transaction' in report else 'capture'
+            print(f"Private {kind}: {artifact['directory']}")
         if report.get('transaction_complete'):
             print('Complete coding/signature/metadata readback verified; observe the intended behavior separately.')
         elif report['outcome'] == 'already_set':
             print('Selected bytes already match; no session change, protected loading or coding write.')
         else:
             print(f"Stopped at {report.get('failed_step', 'transaction')}: {report.get('reason')}")
+            if report.get('readback_verified'):
+                print('Vehicle readback verified. Local transaction processing did not finish successfully.')
+            failed_stage = report.get('failed_stage_name')
+            if failed_stage and report.get('nrc') not in (None, '0x78'):
+                print(f"ECU rejection: {failed_stage}; NRC {report['nrc']}.")
+            elif failed_stage:
+                print(f"Incomplete stage: {failed_stage}")
+            if report.get('coding_write_performed') is False:
+                print('No coding-data write was attempted; the requested value is not confirmed as applied.')
             print(report.get('message') or 'Review retained artifacts before further action. No automatic retry or restore.')

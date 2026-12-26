@@ -1,4 +1,4 @@
-"""Shared contracts for the three fixed reads and their shared TCP exchange.
+"""Shared contracts for fixed reads and their shared TCP exchange.
 
 All I/O is synthetic. FakeClock/FakeTCPSocket/frame are also used by the
 snapshot and authentication tests; they intentionally remain public fixtures.
@@ -26,6 +26,8 @@ READS = (
     (live_block, "read_bdc_pffes_once", "BDC_PFFES_REQUEST", "LiveBDCPfFesPolicy", "coding_value_observed"),
     (live_svk, "read_vsg_svk_once", "VSG_SVK_REQUEST", "LiveVSGSVKPolicy", "identity_value_observed"),
     (live_block, "read_vsg_config_once", "VSG_CONFIG_REQUEST", "LiveVSGConfigPolicy", "coding_value_observed"),
+    (live_block, "read_hmi_once", "HMI_REQUEST", "LiveHeadUnitHMIPolicy", "coding_value_observed"),
+    (live_block, "read_audio_once", "AUDIO_REQUEST", "LiveHeadUnitAudioPolicy", "coding_value_observed"),
 )
 
 
@@ -150,7 +152,11 @@ class ReadHarness:
         self.gateway = self.target == 0x10
         self.value = SYNTHETIC_VIN if self.gateway else b"SYNTHETIC_PRIVATE_VALUE\x00\xff"
         self.network, self.discovery, self.identity, self.svk = proofs(12)
-        if self.constant == 'BDC_PFFES_REQUEST':
+        if self.constant == 'HMI_REQUEST':
+            self.value = bytes(152)
+        elif self.constant == 'AUDIO_REQUEST':
+            self.value = bytes(150)
+        elif self.constant == 'BDC_PFFES_REQUEST':
             self.svk = bdc_svk(self.svk)
             self.value = b'SYNTHETIC_VALUE17'
         elif self.constant == 'VSG_CONFIG_REQUEST':
@@ -233,7 +239,7 @@ class FixedReadTests(unittest.TestCase):
 
     def test_fixed_success_fragmentation_values_and_private_claims(self):
         wires=("000000050001f41022f190","000000050001f46322f101","000000050001f463223001",
-               "000000050001f44022f101","000000050001f440223221","000000050001f42d22f101","000000050001f42d223000")
+               "000000050001f44022f101","000000050001f440223221","000000050001f42d22f101","000000050001f42d223000","000000050001f463223000","000000050001f463223002")
         for selection,wire in zip(READS,wires):
             for fragmented in (False,True):
                 with self.subTest(client=selection[1],fragmented=fragmented),ReadHarness(selection) as h:
@@ -247,11 +253,22 @@ class FixedReadTests(unittest.TestCase):
                         self.assertNotIn(hidden,repr(result)+json.dumps(result.public_report()))
             for value in ((b"SHORT",b"lowercase00000001",b"SYNTHETIC00000002") if selection is READS[0] else (b"\0\xff",b"X"*4091)):
                 with ReadHarness(selection) as h:
-                    if selection in (READS[4],READS[6]): h.queue(h.ack())
+                    if selection in (READS[4],READS[6],READS[7],READS[8]): h.queue(h.ack())
                     h.queue(h.positive(value)); result=h.run()
                     if h.gateway: self.assertNotEqual(result.outcome,h.success)
-                    elif selection in (READS[4],READS[6]): self.assertEqual(result.outcome,'malformed_response')
+                    elif selection in (READS[4],READS[6],READS[7],READS[8]): self.assertEqual(result.outcome,'malformed_response')
                     else: self.assertEqual(result.value,value)
+
+    def test_hmi_and_audio_require_ack_before_positive_response(self):
+        for selection in (READS[7], READS[8]):
+            for late_ack in (False, True):
+                with self.subTest(client=selection[1], late_ack=late_ack), ReadHarness(selection) as h:
+                    h.queue(h.positive() + (h.ack() if late_ack else b""))
+                    result = h.run()
+                    self.assert_sent_once(h, result)
+                    self.assertEqual((result.outcome, result.reason, result.ack_count),
+                                     ("unexpected_response", "ack_missing_or_out_of_order", 0))
+                    self.assert_not_accepted(h, result)
 
     def test_correlated_wire_faults_complete_ack_and_control_denial(self):
         for selection in READS:
@@ -322,7 +339,7 @@ class FixedReadTests(unittest.TestCase):
                 self.assertEqual(h.run().outcome, "policy_denied")
                 check.assert_called_once_with(h.request, (SYNTHETIC_GATEWAY, 6801), sent_count=0)
                 self.assertEqual(h.sock.sent, [])
-        for selection in (READS[2],READS[4],READS[6]):
+        for selection in (READS[2],READS[4],READS[6],READS[7],READS[8]):
             for field, value in svk_changes.items():
                 with ReadHarness(selection) as h:
                     h.svk = replace(h.svk, **{field: value})

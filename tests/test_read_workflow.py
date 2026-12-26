@@ -18,7 +18,7 @@ from test_evidence import VIN, synthetic_value, record
 from test_exbox_evidence import value_bytes
 
 class ReadWorkflowTests(OfflineCase):
-    def fixtures(self, root, source="169.254.99.88", *, bdc=False, vsg=False, field_byte=0xA4):
+    def fixtures(self, root, source="169.254.99.88", *, bdc=False, vsg=False, hmi=False, audio=False, field_byte=0xA4):
         network, _, _, _ = proofs(12, source=source, vin=VIN)
         udp = DiscoveryNetwork("en9",source,"169.254.255.255",12,"255.255.0.0","Synthetic Ethernet")
         raw = frame(b"DIAGADR10BMWMACAABBCCDDEEFFBMWVIN"+VIN.encode(),0x11)
@@ -31,22 +31,26 @@ class ReadWorkflowTests(OfflineCase):
         if vsg:
             software=synthetic_value(records=(record(5,0x1A79,(1,3,1)),record(6,0x1A77,(1,1,2))))
             group=bytearray(8);group[7]=field_byte
-        target=0x2D if vsg else 0x40 if bdc else 0x63;did=0x3000 if vsg else 0x3221 if bdc else 0x3001
+        if hmi:
+            group=bytearray(value_bytes(length=152)); group[102]=field_byte
+        if audio:
+            group=bytearray(value_bytes(length=150)); group[26]=field_byte
+        target=0x2D if vsg else 0x40 if bdc else 0x63;did=0x3002 if audio else 0x3000 if vsg or hmi else 0x3221 if bdc else 0x3001
         for cls,request,value,outcome in ((GatewayIdentityResult,bytes.fromhex("000000050001f41022f190"),VIN.encode(),"vin_match"),
             (ModuleSVKResult,bytes.fromhex('000000050001f4')+bytes((target,0x22,0xF1,0x01)),software,"identity_value_observed"),
-            (ModuleBlockResult,bytes.fromhex('000000050001f4')+bytes((target,0x22))+did.to_bytes(2,'big'),bytes(group) if bdc or vsg else value_bytes(),"coding_value_observed")):
+            (ModuleBlockResult,bytes.fromhex('000000050001f4')+bytes((target,0x22))+did.to_bytes(2,'big'),bytes(group) if bdc or vsg or hmi or audio else value_bytes(),"coding_value_observed")):
             chunks=(ReceivedTCPChunk(frame(request[6:],2),.01),
                     ReceivedTCPChunk(frame(bytes((request[7],0xF4,0x62))+request[9:]+value),.02))
             results.append(cls(outcome,None,1,1,False,1,1,11,False,request,chunks,
                 value.decode() if cls is GatewayIdentityResult else value,1,0,None,1,.1,.03,.05,
-                **({'diagnostic_address':target,**({'identifier':did} if cls is ModuleBlockResult else {})} if (bdc or vsg) and cls is not GatewayIdentityResult else {})))
+                **({'diagnostic_address':target,**({'identifier':did} if cls is ModuleBlockResult else {})} if (bdc or vsg or hmi or audio) and cls is not GatewayIdentityResult else {})))
         results[0]=replace(results[0],vin_comparison=True)
         inventory=dict(local_inspection_status="complete",interfaces=[dict(name="en9",ipv4=[source])])
         values=(("i3enet.read_workflow.doctor",inventory),
             ("i3enet.reads.discovery_preflight",udp),("i3enet.network.identity_preflight",network),
             ("i3enet.live_discovery.discover_once",discovery),("i3enet.live_identity.identify_gateway_once",results[0]),
             ("i3enet.live_svk.read_vsg_svk_once" if vsg else "i3enet.live_svk.read_bdc_svk_once" if bdc else "i3enet.live_svk.read_head_unit_svk_once",results[1]),
-            ("i3enet.live_block.read_vsg_config_once" if vsg else "i3enet.live_block.read_bdc_pffes_once" if bdc else "i3enet.live_block.read_exbox_once",results[2]))
+            ("i3enet.live_block.read_vsg_config_once" if vsg else "i3enet.live_block.read_bdc_pffes_once" if bdc else "i3enet.live_block.read_audio_once" if audio else "i3enet.live_block.read_hmi_once" if hmi else "i3enet.live_block.read_exbox_once",results[2]))
         return source, values
 
     def test_fresh_proof_chain_reads_changed_binding_without_relabelling_saved_proofs(self):

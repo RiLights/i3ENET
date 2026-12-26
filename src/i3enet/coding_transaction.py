@@ -84,7 +84,7 @@ def load_transaction_inputs(network: GatewayNetwork, proofs: CodingProofs,
         identity=identity, svk=svk, session_layout='opaque_parameters')
     seed = load_auth_seed_evidence(
         proofs.seed.directory, proofs.seed.manifest_sha256, identity=identity,
-        svk=svk, session_evidence=probe, mode={'HU':'capture_auth_seed',
+        svk=svk, session_evidence=probe, mode={'HU':'capture_hu_seed_and_default',
             'BDC':'capture_bdc_seed_and_default', 'VSG01':'capture_vsg_seed_and_default'}[edit.module])
     original = (load_acquired_snapshot(proofs.snapshot.directory, proofs.snapshot.manifest_sha256,
                   network=network, identity=identity, svk=svk) if edit.module != 'HU' else
@@ -171,6 +171,12 @@ def run_coding_transaction(network: GatewayNetwork, proofs: CodingProofs,
         elif result is not None:
             report.update(outcome='integration_failed', reason='transaction_report_unavailable')
     finally:
+        def local_failure(reason):
+            # Keep any earlier ECU failure and the independent readback facts.
+            report['transaction_complete'] = False
+            if report.get('outcome') == 'candidate_readback_verified':
+                report.update(outcome='integration_failed', reason=reason)
+
         try:
             vin = inputs.identity.discovery.vin_candidate
             artifacts = journal.finish(
@@ -180,21 +186,26 @@ def run_coding_transaction(network: GatewayNetwork, proofs: CodingProofs,
                 expected_cps=vin[-7:].encode('ascii'), profile=AuthProfile('opaque_parameters', 8),
                 result_report=report)
             report.update(raw_artifacts=artifacts, originals_complete=True)
-            report['transaction_complete'] = (
-                not integration_failed
-                and report.get('complete_candidate_signature_cps_readback_verified') is True
-                and artifacts.get('complete_data_verified') is True)
+            if artifacts.get('complete_data_verified') is not True:
+                local_failure('journal_verification_failed')
+            else:
+                report['transaction_complete'] = (
+                    not integration_failed
+                    and report.get('complete_candidate_signature_cps_readback_verified') is True)
         except (Exception, KeyboardInterrupt):
-            report.update(originals_complete=False, transaction_complete=False,
+            local_failure('journal_finalization_failed')
+            report.update(originals_complete=False,
                           raw_artifacts={'directory': str(journal.directory), 'complete': False})
         for provider in (as_provider, ncds_provider):
             if provider is not None:
                 try:
                     provider.close()
                 except (Exception, KeyboardInterrupt):
-                    report.update(provider_cleanup_uncertain=True, transaction_complete=False)
+                    local_failure('provider_cleanup_uncertain')
+                    report['provider_cleanup_uncertain'] = True
         try:
             journal.close()
         except (Exception, KeyboardInterrupt):
-            report.update(storage_close_uncertain=True, originals_complete=False, transaction_complete=False)
+            local_failure('storage_close_uncertain')
+            report.update(storage_close_uncertain=True, originals_complete=False)
     return report

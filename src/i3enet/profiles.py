@@ -20,6 +20,7 @@ class Parameter:
     shift: int = 0
     coding_supported: bool = True
     module: str = 'HU'
+    vehicle_write_unverified: bool = False
 
     def edit(self, value: bytes, expected: bytes | None = None) -> CodingEdit:
         if not self.coding_supported:
@@ -47,7 +48,19 @@ class Parameter:
 _HU_PARAMETERS = {'EXBOX/LEGAL_DISCLAIMER_TIME': Parameter(
     0x3001, 'EXBOX', 58, b'\xff',
     ((b'\x00', 'disabled startup notice'), (b'\x0a', 'startup notice with timeout'),
-     (b'\xff', 'permanent startup notice')))}
+     (b'\xff', 'permanent startup notice'))),
+    'EXBOX/DISPLAY_VARIANTE': Parameter(
+        0x3001, 'EXBOX', 57, b'\xff',
+        ((b'\x01', 'narrow display'), (b'\x02', 'wide display'))),
+    'HMI/DISPLAY_SIZE_RESOLUTION': Parameter(
+        0x3000, 'HMI', 102, b'\xf0',
+        ((b'\x00', '6.5-inch display, 800x480'), (b'\x02', '10.25-inch display, 1280x480')),
+        shift=4, vehicle_write_unverified=True),
+    'AUDIO_TUNER_TRAFFIC/SOUND_SIGNAL_SET': Parameter(
+        0x3002, 'AUDIO_TUNER_TRAFFIC', 26, b'\x38',
+        ((b'\x00', 'BMW warning chimes'), (b'\x01', 'MINI warning chimes'),
+         (b'\x02', 'Rolls-Royce warning chimes'), (b'\x03', 'BMW i warning chimes')),
+        shift=3, vehicle_write_unverified=True)}
 
 _BDC_PARAMETERS = {'PfFesMaster/FesHasMode4': Parameter(
     0x3221, 'PfFesMaster', 11, b'\x08', ((b'\x00', 'inactive'), (b'\x01', 'active')),
